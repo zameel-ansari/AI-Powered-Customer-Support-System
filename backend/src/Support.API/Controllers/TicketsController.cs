@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using Microsoft.AspNetCore.Mvc;
+using Support.Application.Features.Tickets;
 using Support.Application.Interfaces;
 using Support.Domain.Entities;
 using Support.Domain.Enums;
@@ -18,10 +19,65 @@ public class TicketsController : ControllerBase
     }
 
     [HttpGet]
-    public async Task<IActionResult> GetAll()
+    public async Task<IActionResult> GetAll(
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 10,
+        [FromQuery] string? search = null,
+        [FromQuery] TicketStatus? status = null,
+        [FromQuery] TicketPriority? priority = null,
+        [FromQuery] TicketCategory? category = null,
+        [FromQuery] string sortBy = "createdAt",
+        [FromQuery] bool sortDescending = true)
     {
-        var tickets = await _repository.GetAllAsync();
-        return Ok(tickets);
+        if (page < 1 || pageSize < 1 || pageSize > 100)
+            return BadRequest("Invalid pagination parameters.");
+
+        if (status.HasValue && !Enum.IsDefined(status.Value))
+            return BadRequest("Invalid ticket status.");
+
+        if (priority.HasValue && !Enum.IsDefined(priority.Value))
+            return BadRequest("Invalid ticket priority.");
+
+        if (category.HasValue && !Enum.IsDefined(category.Value))
+            return BadRequest("Invalid ticket category.");
+
+        var allowedSortFields = new[]
+        {
+            "createdAt",
+            "title",
+            "priority",
+            "status",
+            "ticketNumber"
+        };
+
+        if (!allowedSortFields.Contains(
+                sortBy,
+                StringComparer.OrdinalIgnoreCase))
+        {
+            return BadRequest("Invalid sort field.");
+        }
+
+        var query = new TicketQuery(
+            page,
+            pageSize,
+            search,
+            status,
+            priority,
+            category,
+            sortBy,
+            sortDescending);
+
+        var result = await _repository.GetPagedAsync(query);
+
+        return Ok(new
+        {
+            Page = page,
+            PageSize = pageSize,
+            TotalCount = result.TotalCount,
+            TotalPages = (int)Math.Ceiling(
+                (double)result.TotalCount / pageSize),
+            Data = result.Tickets
+        });
     }
 
     [HttpGet("{id:guid}")]
@@ -70,18 +126,24 @@ public class TicketsController : ControllerBase
 
         return Ok(ticket);
     }
+
+    [HttpPatch("{id:guid}/priority")]
+    public async Task<IActionResult> UpdatePriority(
+        Guid id,
+        [FromBody] UpdateTicketPriorityRequest request)
+    {
+        var ticket = await _repository.GetByIdAsync(id);
+
+        if (ticket is null)
+            return NotFound();
+
+        ticket.AssignPriority(request.Priority);
+
+        await _repository.UpdateAsync(ticket);
+
+        return Ok(ticket);
+    }
 }
-
-/*
-public record CreateTicketRequest(
-    string Title,
-    string Description,
-    string CustomerEmail,
-    TicketCategory Category);
-
-public record UpdateTicketStatusRequest(TicketStatus Status);
-*/
-
 
 public record CreateTicketRequest(
     [Required, StringLength(150, MinimumLength = 5)]
@@ -99,3 +161,7 @@ public record CreateTicketRequest(
 public record UpdateTicketStatusRequest(
     [EnumDataType(typeof(TicketStatus))]
     TicketStatus Status);
+
+public record UpdateTicketPriorityRequest(
+    [EnumDataType(typeof(TicketPriority))]
+    TicketPriority Priority);
