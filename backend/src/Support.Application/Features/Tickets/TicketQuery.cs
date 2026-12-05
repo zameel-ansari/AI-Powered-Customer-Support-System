@@ -10,4 +10,6 @@ public record TicketQuery(
     TicketPriority? Priority,
     TicketCategory? Category,
     string SortBy,
-    bool SortDescending);
+    bool SortDescending,
+    Guid? AssignedToUserId = null
+);

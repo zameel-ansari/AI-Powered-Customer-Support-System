@@ -45,6 +45,12 @@ public class SupportTicketRepository : ISupportTicketRepository
         if (query.Category.HasValue)
             ticketsQuery = ticketsQuery.Where(t => t.Category == query.Category);
 
+            if (query.AssignedToUserId.HasValue)
+                {
+                    ticketsQuery = ticketsQuery.Where(
+                        t => t.AssignedToUserId == query.AssignedToUserId.Value);
+                }
+
         var totalCount = await ticketsQuery.CountAsync();
 
         ticketsQuery = (query.SortBy.ToLowerInvariant(), query.SortDescending) switch
@@ -84,4 +90,32 @@ public class SupportTicketRepository : ISupportTicketRepository
         _context.SupportTickets.Update(ticket);
         await _context.SaveChangesAsync();
     }
+
+
+public async Task AddCommentAsync(TicketComment comment)
+{
+    await _context.TicketComments.AddAsync(comment);
+    await _context.SaveChangesAsync();
+}
+
+public async Task<IEnumerable<TicketComment>> GetCommentsByTicketIdAsync(
+    Guid ticketId)
+{
+    return await _context.TicketComments
+        .AsNoTracking()
+        .Where(c => c.TicketId == ticketId)
+        .OrderBy(c => c.CreatedAt)
+        .ToListAsync();
+}
+
+public async Task<SupportTicket?> GetByTicketNumberAndEmailAsync(
+    string ticketNumber,
+    string customerEmail)
+{
+    return await _context.SupportTickets
+        .FirstOrDefaultAsync(t =>
+            t.TicketNumber == ticketNumber &&
+            t.CustomerEmail.ToLower() == customerEmail.ToLower());
+}
+
 }

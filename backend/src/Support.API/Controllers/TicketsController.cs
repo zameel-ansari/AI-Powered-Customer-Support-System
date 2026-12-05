@@ -1,21 +1,28 @@
+
 using System.ComponentModel.DataAnnotations;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Support.Application.Features.Tickets;
 using Support.Application.Interfaces;
 using Support.Domain.Entities;
 using Support.Domain.Enums;
-
+using System.Security.Claims;
 namespace Support.API.Controllers;
 
+[Authorize]
 [ApiController]
 [Route("api/[controller]")]
 public class TicketsController : ControllerBase
 {
     private readonly ISupportTicketRepository _repository;
+    private readonly ITicketAssignmentService _assignmentService;
 
-    public TicketsController(ISupportTicketRepository repository)
+    public TicketsController(
+        ISupportTicketRepository repository,
+        ITicketAssignmentService assignmentService)
     {
         _repository = repository;
+        _assignmentService = assignmentService;
     }
 
     [HttpGet]
@@ -27,7 +34,8 @@ public class TicketsController : ControllerBase
         [FromQuery] TicketPriority? priority = null,
         [FromQuery] TicketCategory? category = null,
         [FromQuery] string sortBy = "createdAt",
-        [FromQuery] bool sortDescending = true)
+        [FromQuery] bool sortDescending = true,
+        [FromQuery] Guid? assignedToUserId = null)
     {
         if (page < 1 || pageSize < 1 || pageSize > 100)
             return BadRequest("Invalid pagination parameters.");
@@ -57,6 +65,17 @@ public class TicketsController : ControllerBase
             return BadRequest("Invalid sort field.");
         }
 
+        // Support agents can only view their own assigned tickets.
+        if (User.IsInRole("SupportAgent"))
+        {
+            var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+
+            if (!Guid.TryParse(userId, out var supportAgentId))
+                return Unauthorized();
+
+            assignedToUserId = supportAgentId;
+        }
+
         var query = new TicketQuery(
             page,
             pageSize,
@@ -65,9 +84,35 @@ public class TicketsController : ControllerBase
             priority,
             category,
             sortBy,
-            sortDescending);
+            sortDescending,
+            assignedToUserId);
 
         var result = await _repository.GetPagedAsync(query);
+
+        var assignments = await _assignmentService.GetAssignmentsAsync(
+            result.Tickets.Select(t => t.Id));
+
+        var data = result.Tickets.Select(ticket =>
+        {
+            var assignment = assignments[ticket.Id];
+
+            return new
+            {
+                ticket.Id,
+                ticket.TicketNumber,
+                ticket.Title,
+                ticket.Description,
+                ticket.CustomerEmail,
+                ticket.Category,
+                ticket.Priority,
+                ticket.Status,
+                ticket.CreatedAt,
+                ticket.UpdatedAt,
+                assignment.AssignedToUserId,
+                assignment.AssignedToName,
+                assignment.AssignedAt
+            };
+        });
 
         return Ok(new
         {
@@ -76,7 +121,7 @@ public class TicketsController : ControllerBase
             TotalCount = result.TotalCount,
             TotalPages = (int)Math.Ceiling(
                 (double)result.TotalCount / pageSize),
-            Data = result.Tickets
+            Data = data
         });
     }
 
@@ -88,10 +133,28 @@ public class TicketsController : ControllerBase
         if (ticket is null)
             return NotFound();
 
-        return Ok(ticket);
+        var assignment = await _assignmentService.GetAssignmentAsync(id);
+
+        return Ok(new
+        {
+            ticket.Id,
+            ticket.TicketNumber,
+            ticket.Title,
+            ticket.Description,
+            ticket.CustomerEmail,
+            ticket.Category,
+            ticket.Priority,
+            ticket.Status,
+            ticket.CreatedAt,
+            ticket.UpdatedAt,
+            assignment.AssignedToUserId,
+            assignment.AssignedToName,
+            assignment.AssignedAt
+        });
     }
 
     [HttpPost]
+    [AllowAnonymous]
     public async Task<IActionResult> Create(
         [FromBody] CreateTicketRequest request)
     {
@@ -143,6 +206,32 @@ public class TicketsController : ControllerBase
 
         return Ok(ticket);
     }
+
+    [HttpPost("track")]
+[AllowAnonymous]
+public async Task<IActionResult> TrackTicket([FromBody] TrackTicketRequest request)
+{
+    var ticket = await _repository.GetByTicketNumberAndEmailAsync(
+        request.TicketNumber.Trim(),
+        request.CustomerEmail.Trim());
+
+    if (ticket is null)
+    {
+        return NotFound(new
+        {
+            message = "Ticket not found. Please verify your ticket number and email."
+        });
+    }
+
+    return Ok(new TrackTicketResponse(
+        ticket.TicketNumber,
+        ticket.Title,
+        ticket.Status.ToString(),
+        ticket.Priority.ToString(),
+        ticket.CreatedAt,
+        ticket.UpdatedAt
+    ));
+}
 }
 
 public record CreateTicketRequest(
